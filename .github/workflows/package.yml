@@ -82,3 +82,65 @@ jobs:
             dist/*.sha256
           if-no-files-found: error
           compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    needs: package
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.event.created == true && github.event.deleted == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: libtitan-release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - name: Download tested SDKs from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: libtitan-*-${{ github.run_id }}
+          path: release-assets
+          merge-multiple: true
+
+      - name: Validate the tag, all three SDKs and their SHA-256 checksums
+        shell: bash
+        working-directory: release-assets
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || {
+            echo "::error::Expected a version tag such as v0.1.0"
+            exit 1
+          }
+          prefix="libtitan-${GITHUB_REF_NAME#v}"
+          shopt -s nullglob
+          archives=( *.tar.gz *.zip )
+          checksums=( *.sha256 )
+          [[ ${#archives[@]} == 3 && ${#checksums[@]} == 3 ]] || {
+            echo "::error::Expected three SDKs and three checksums"
+            exit 1
+          }
+          for suffix in 'Linux-x64-GNU[0-9]+\.tar\.gz' 'Windows-x64-MSVC[0-9]+\.zip' 'Windows-x64-MinGW-GNU[0-9]+\.zip'; do
+            printf '%s\n' "${archives[@]}" | grep -Ex -- "libtitan-[0-9]+\.[0-9]+\.[0-9]+-$suffix" || {
+              echo "::error::Missing expected SDK for $suffix"
+              exit 1
+            }
+          done
+          for archive in "${archives[@]}"; do
+            [[ "$archive" == "$prefix-"* && -f "$archive.sha256" ]] || {
+              echo "::error::Version or checksum file mismatch for $archive"
+              exit 1
+            }
+            read -r expected _ < "$archive.sha256"
+            printf '%s  %s\n' "$expected" "$archive" | sha256sum --check --strict
+          done
+
+      - name: Publish the versioned SDKs with generated release notes
+        shell: bash
+        working-directory: release-assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" ./*.tar.gz ./*.zip ./*.sha256 \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "libtitan SDK $GITHUB_REF_NAME"
