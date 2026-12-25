@@ -1,0 +1,84 @@
+name: Package libtitan SDK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64-gcc
+            os: ubuntu-24.04
+            generator: Unix Makefiles
+          - name: windows-x64-msvc
+            os: windows-2022
+            generator: Visual Studio 17 2022
+          - name: windows-x64-mingw
+            os: windows-2022
+            generator: Ninja
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install MinGW-w64
+        if: matrix.name == 'windows-x64-mingw'
+        id: msys
+        uses: msys2/setup-msys2@44f5200f40cc9c28b5d3fdc83540783f92d61f5e # v2.35.0
+        with:
+          msystem: UCRT64
+          install: mingw-w64-ucrt-x86_64-gcc
+
+      - name: Select UCRT64 for the compiler and runtime
+        if: matrix.name == 'windows-x64-mingw'
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: |
+          $bin = Join-Path $env:MSYS_ROOT 'ucrt64/bin'
+          $compiler = (Resolve-Path "$bin/g++.exe" -ErrorAction Stop).Path
+          "CXX=$compiler" >> $env:GITHUB_ENV
+          $bin >> $env:GITHUB_PATH
+
+      - name: Configure Release
+        run: >-
+          cmake -S C++ -B build -G "${{ matrix.generator }}"
+          -DCMAKE_BUILD_TYPE=Release -DTITAN_BUILD_TESTS=ON
+          -DTITAN_BUILD_EXAMPLES=OFF -DTITAN_ENABLE_AI=OFF
+          -DTITAN_ENABLE_SECURITY=OFF
+
+      - name: Build static modules
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Run unit tests
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
+
+      - name: Create SDK and SHA-256 checksum
+        run: cpack --config build/CPackConfig.cmake -C Release -B dist
+
+      - name: Verify checksum and test a separate project against the extracted SDK
+        run: python C++/tests/package/verify.py dist "${{ matrix.generator }}"
+
+      - name: Upload tested SDK
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: libtitan-${{ matrix.name }}-${{ github.run_id }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+            dist/*.sha256
+          if-no-files-found: error
+          compression-level: 0

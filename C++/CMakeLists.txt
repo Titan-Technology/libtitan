@@ -9,7 +9,7 @@ endif()
 option(TITAN_ENABLE_AI "Build SFML 2 speech playback" OFF)
 option(TITAN_ENABLE_SECURITY "Build the OpenSSL encryption module" OFF)
 option(TITAN_BUILD_TESTS "Build Titan tests" ${titan_standalone})
-option(TITAN_BUILD_EXAMPLES "Build example programs" ${titan_standalone})
+option(TITAN_BUILD_EXAMPLES "Build example programs" OFF)
 option(TITAN_BUILD_BENCHMARKS "Build the prime benchmark" OFF)
 
 if(WIN32)
@@ -23,14 +23,22 @@ endif()
 find_package(Threads REQUIRED)
 add_library(titan INTERFACE)
 add_library(Titan::Titan ALIAS titan)
+set_target_properties(titan PROPERTIES EXPORT_NAME Titan)
+include(GNUInstallDirs)
 
 function(titan_module name)
     add_library(titan_${name} STATIC ${ARGN})
     add_library(Titan::${name} ALIAS titan_${name})
     target_compile_features(titan_${name} PUBLIC cxx_std_20)
-    target_include_directories(titan_${name} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    set_target_properties(titan_${name} PROPERTIES CXX_EXTENSIONS OFF)
+    target_include_directories(titan_${name} PUBLIC
+        "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
+        "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
+    set_target_properties(titan_${name} PROPERTIES CXX_EXTENSIONS OFF EXPORT_NAME "${name}")
     target_link_libraries(titan INTERFACE titan_${name})
+    if(titan_standalone)
+        install(TARGETS titan_${name} EXPORT TitanTargets
+                ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}")
+    endif()
 endfunction()
 
 titan_module(Core src/Core/Random.cpp src/Core/Time.cpp)
@@ -83,4 +91,9 @@ endif()
 if(TITAN_BUILD_BENCHMARKS)
     add_executable(titan_benchmark benchmarks/Prime.cpp)
     target_link_libraries(titan_benchmark PRIVATE Titan::Math)
+endif()
+
+# Keep installation and CPack local to standalone builds.
+if(titan_standalone)
+    include(cmake/Packaging.cmake)
 endif()
